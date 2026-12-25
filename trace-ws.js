@@ -47,6 +47,9 @@ export default function({ endpoint, meetingFqn, onCloseCallback, useLegacy, obfu
     // flag indicating if data can be sent to the server.
     let canSendMessage = false;
 
+    // An explicit close can still result in an abnormal WebSocket close code.
+    let closed = false;
+
     // The sequence number of the last stat.
     let sequenceNumber = 1;
 
@@ -77,7 +80,12 @@ export default function({ endpoint, meetingFqn, onCloseCallback, useLegacy, obfu
     };
 
     const trace = function(msg) {
+        if (closed) {
+            return;
+        }
+
         sendMessage(msg);
+
         if (buffer.length < BUFFER_LIMIT && msg.data) {
             buffer.push(msg);
         }
@@ -160,10 +168,29 @@ export default function({ endpoint, meetingFqn, onCloseCallback, useLegacy, obfu
     };
 
     trace.close = function() {
-        connection && connection.close(CONFERENCE_LEAVE_CODE);
+        closed = true;
+        canSendMessage = false;
+        buffer = [];
+
+        clearTimeout(reconnectTimeout);
+        clearInterval(keepAliveInterval);
+
+        if (connection) {
+            connection.onopen = null;
+            connection.onmessage = null;
+
+            // A late close event must not affect a subsequent connection
+            connection.onclose = ({ code, reason }) => onCloseCallback({
+                code,
+                reason
+            });
+            connection.close(CONFERENCE_LEAVE_CODE);
+        }
     };
 
     trace.connect = function(isBreakoutRoom, isReconnect = false) {
+        closed = false;
+
         if (isBreakoutRoom && !parentStatsSessionId) {
             parentStatsSessionId = statsSessionId;
         }
@@ -191,7 +218,7 @@ export default function({ endpoint, meetingFqn, onCloseCallback, useLegacy, obfu
                 reason: closeEvent.reason });
 
             // Do not try to reconnect if connection was closed intentionally.
-            if (CUSTOM_ERROR_CODES.includes(closeEvent.code)) {
+            if (closed || CUSTOM_ERROR_CODES.includes(closeEvent.code)) {
                 return;
             }
 
